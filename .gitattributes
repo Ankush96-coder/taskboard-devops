@@ -1,0 +1,5 @@
+# Files used on the Linux server must keep LF line endings even when committed from Windows.
+*.sh          text eol=lf
+Jenkinsfile   text eol=lf
+Dockerfile    text eol=lf
+*.yml         text eol=lf

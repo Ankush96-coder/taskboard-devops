@@ -1,0 +1,13 @@
+# Files Docker must NOT copy into the image (smaller, faster, no secrets).
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+data
+tests
+*.md
+*.txt
+!requirements.txt
+.env

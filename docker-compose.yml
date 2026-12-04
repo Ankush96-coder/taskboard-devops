@@ -1,0 +1,22 @@
+# Docker Compose: describes how to RUN the app (one service here) with one command.
+#   docker compose up -d --build     build + start in the background  -> http://localhost:8080 (PC)
+#   docker compose logs -f           watch logs
+#   docker compose down              stop (the database volume is kept)
+# On the server, Jenkins runs it with IMAGE=taskboard:<build number> PORT=80.
+name: taskboard
+
+services:
+  web:
+    image: ${IMAGE:-taskboard:local}
+    build:
+      context: .
+      args:
+        APP_VERSION: ${APP_VERSION:-dev}
+    ports:
+      - "${PORT:-8080}:8000"          # <port on the machine>:<port inside the container>
+    volumes:
+      - taskboard-data:/data          # the SQLite file survives container restarts and rebuilds
+    restart: unless-stopped           # start again after a crash or a server reboot
+
+volumes:
+  taskboard-data:

@@ -1,0 +1,73 @@
+# GitLab CI/CD pipeline for TaskBoard (the same idea as the Jenkinsfile, the GitLab way).
+# GitLab runs these jobs on its own machines ("shared runners"), not on your server.
+#
+# Flow:  test  ->  build (image pushed to GitLab Container Registry)  ->  deploy (SSH to EC2, pull, run)
+#
+# Set these in GitLab: Settings -> CI/CD -> Variables  (mark them Masked / Protected)
+#   EC2_HOST         public IP or domain of your EC2 server         e.g. 13.233.45.67
+#   SSH_PRIVATE_KEY  contents of your .pem key file                  (type: Variable)
+#   DEPLOY_USER      username of a GitLab Deploy Token (read_registry)
+#   DEPLOY_TOKEN     password of that Deploy Token
+# CI_REGISTRY, CI_REGISTRY_IMAGE, CI_REGISTRY_USER, CI_REGISTRY_PASSWORD, CI_COMMIT_SHORT_SHA
+# are filled in by GitLab automatically.
+
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  IMAGE: $CI_REGISTRY_IMAGE:$CI_COMMIT_SHORT_SHA      # e.g. registry.gitlab.com/you/taskboard:a1b2c3d
+
+# ---------- 1. TEST: every push, every branch ----------
+test:
+  stage: test
+  image: python:3.12-slim
+  script:
+    - pip install -q -r requirements-dev.txt
+    - python -m pytest -q
+
+# ---------- 2. BUILD: only the main branch ----------
+build:
+  stage: build
+  image: docker:27
+  services:
+    - docker:27-dind                                  # "Docker in Docker": lets this job build images
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - docker build --build-arg APP_VERSION=$CI_COMMIT_SHORT_SHA -t "$IMAGE" .
+    - docker push "$IMAGE"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+
+# ---------- 3. DEPLOY: only the main branch, to the EC2 server over SSH ----------
+deploy:
+  stage: deploy
+  image: alpine:3.20
+  environment:
+    name: production
+    url: http://$EC2_HOST
+  before_script:
+    - apk add --no-cache openssh-client curl
+    - eval $(ssh-agent -s)
+    - echo "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+    - mkdir -p ~/.ssh && ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts
+  script:
+    - |
+      ssh ubuntu@$EC2_HOST "
+        echo '$DEPLOY_TOKEN' | docker login -u '$DEPLOY_USER' --password-stdin $CI_REGISTRY &&
+        docker pull $IMAGE &&
+        (docker rm -f taskboard || true) &&
+        docker run -d --name taskboard --restart unless-stopped -p 80:8000 -v taskboard-data:/data $IMAGE &&
+        docker image prune -f
+      "
+    - |
+      for i in $(seq 1 20); do
+        if curl -fsS "http://$EC2_HOST/api/health"; then echo; echo "Deploy OK"; exit 0; fi
+        sleep 3
+      done
+      echo "App did not become healthy"; exit 1
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
